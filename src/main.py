@@ -2,6 +2,7 @@ from src.fetchers.arxiv_fetcher import fetch_arxiv_papers
 from src.fetchers.hf_fetcher import fetch_hf_papers
 from src.ranker import rank_papers
 from src.storage import get_seen_ids, init_db, mark_as_seen
+from src.summarizer import summarize_papers
 
 
 def main() -> None:
@@ -24,11 +25,8 @@ def main() -> None:
         print("No papers met the minimum score.")
         return
 
-    for idx, paper in enumerate(ranked_papers, start=1):
-        print(
-            f"{idx}. [{paper.score}] {paper.title} "
-            f"({paper.source}) - {paper.published_at} - {paper.url}"
-        )
+    digest = summarize_papers(ranked_papers)
+    print("\n" + digest + "\n")
 
     mark_as_seen(ranked_papers)
 
