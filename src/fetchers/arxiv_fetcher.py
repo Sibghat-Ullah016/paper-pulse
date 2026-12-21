@@ -1,9 +1,14 @@
+import logging
+import re
 import xml.etree.ElementTree as ET
 import requests
-from src.models import ResearchItem
+
+from src.fetchers import USER_AGENT, FetchError
+from src.models import ResearchItem, canonical_paper_id
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
+logger = logging.getLogger(__name__)
 
 
 def fetch_arxiv_papers(limit: int = 5) -> list[ResearchItem]:
@@ -14,29 +19,37 @@ def fetch_arxiv_papers(limit: int = 5) -> list[ResearchItem]:
         "max_results": limit,
     }
     try:
-        response = requests.get(ARXIV_API_URL, params=params, timeout=15)
+        response = requests.get(
+            ARXIV_API_URL,
+            params=params,
+            headers={"User-Agent": USER_AGENT},
+            timeout=15,
+        )
         response.raise_for_status()
         root = ET.fromstring(response.content)
     except (requests.RequestException, ET.ParseError) as e:
-        print(f"Error fetching arxiv papers: {e}")
-        return []
+        logger.error("Error fetching arXiv papers: %s", e)
+        raise FetchError(f"Error fetching arXiv papers: {e}") from e
 
     items: list[ResearchItem] = []
     for entry in root.findall("atom:entry", ATOM_NS):
-        raw_id = entry.findtext("atom:id", default="", namespaces=ATOM_NS)
-        if not raw_id:
+        raw_id = entry.findtext("atom:id", default="", namespaces=ATOM_NS).strip()
+        if not raw_id or "/api/errors" in raw_id:
             continue
 
         raw_title = entry.findtext("atom:title", default="", namespaces=ATOM_NS)
         raw_summary = entry.findtext("atom:summary", default="", namespaces=ATOM_NS)
         raw_published = entry.findtext("atom:published", default="", namespaces=ATOM_NS)
 
-        url = raw_id.strip()
-        paper_id = url.rsplit("/", 1)[-1].split("v")[0]
-        item_id = f"arxiv:{paper_id}"
+        base_id = re.sub(r"v\d+$", "", raw_id.rstrip("/").rsplit("/", 1)[-1])
+        if not base_id:
+            continue
+
+        item_id = canonical_paper_id(base_id, source="arxiv")
+        url = raw_id.replace("http://arxiv.org/", "https://arxiv.org/", 1)
         title = " ".join(raw_title.split())
         abstract = " ".join(raw_summary.split())
-        published_at = raw_published[:10]
+        published_at = raw_published.strip()[:10]
 
         items.append(
             ResearchItem(

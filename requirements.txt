@@ -1,4 +1,4 @@
-requests
-python-dotenv
-google-genai
-pytest
+requests>=2.32,<3
+python-dotenv>=1.0,<2
+google-genai>=3.0,<4
+pytest>=8.0,<10

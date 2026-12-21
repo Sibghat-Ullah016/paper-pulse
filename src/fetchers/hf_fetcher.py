@@ -1,30 +1,47 @@
+import logging
 import requests
-from src.models import ResearchItem
+
+from src.fetchers import USER_AGENT, FetchError
+from src.models import ResearchItem, canonical_paper_id
 
 HF_API_URL = "https://huggingface.co/api/daily_papers"
+logger = logging.getLogger(__name__)
 
 
 def fetch_hf_papers(limit: int = 5) -> list[ResearchItem]:
     try:
-        response = requests.get(HF_API_URL, timeout=15)
+        response = requests.get(
+            HF_API_URL,
+            headers={"User-Agent": USER_AGENT},
+            timeout=15,
+        )
         response.raise_for_status()
         data = response.json()
-    except requests.RequestException as e:
-        print(f"Error fetching Hugging Face papers: {e}")
-        return []
+    except (requests.RequestException, ValueError) as e:
+        logger.error("Error fetching Hugging Face papers: %s", e)
+        raise FetchError(f"Error fetching Hugging Face papers: {e}") from e
+
+    if not isinstance(data, list):
+        logger.error(
+            "Unexpected Hugging Face response type: %s", type(data).__name__
+        )
+        raise FetchError("Unexpected Hugging Face response format: expected a list")
 
     items: list[ResearchItem] = []
     for item in data[:limit]:
-        paper = item.get("paper", {})
-        paper_id = paper.get("id") or ""
+        paper = (item.get("paper") if isinstance(item, dict) else None) or {}
+        if not isinstance(paper, dict):
+            continue
+
+        paper_id = str(paper.get("id") or "").strip()
         if not paper_id:
             continue
 
-        item_id = f"hf:{paper_id}"
-        title = (paper.get("title") or "").strip()
-        abstract = (paper.get("summary") or "").strip()
+        item_id = canonical_paper_id(paper_id, source="huggingface")
+        title = " ".join((paper.get("title") or "").split())
+        abstract = " ".join((paper.get("summary") or "").split())
         url = f"https://huggingface.co/papers/{paper_id}"
-        published_at = (paper.get("publishedAt") or "")[:10]
+        published_at = (paper.get("publishedAt") or "").strip()[:10]
 
         items.append(
             ResearchItem(
