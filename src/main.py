@@ -1,5 +1,6 @@
 from src.fetchers.arxiv_fetcher import fetch_arxiv_papers
 from src.fetchers.hf_fetcher import fetch_hf_papers
+from src.notifier import send_telegram_message
 from src.ranker import rank_papers
 from src.storage import get_seen_ids, init_db, mark_as_seen
 from src.summarizer import summarize_papers
@@ -26,9 +27,13 @@ def main() -> None:
         return
 
     digest = summarize_papers(ranked_papers)
-    print("\n" + digest + "\n")
+    delivered = send_telegram_message(digest)
 
-    mark_as_seen(ranked_papers)
+    if delivered:
+        mark_as_seen(ranked_papers)
+        print(f"Delivered {len(ranked_papers)} papers to Telegram.")
+    else:
+        print("Delivery failed. Papers were not marked as seen.")
 
 
 if __name__ == "__main__":
