@@ -1,24 +1,31 @@
+from collections.abc import Callable
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 import requests
 
 from src.fetchers import USER_AGENT, FetchError
 from src.models import ResearchItem, canonical_paper_id
+from src.retry import retry_call
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 logger = logging.getLogger(__name__)
 
 
-def fetch_arxiv_papers(limit: int = 5) -> list[ResearchItem]:
+def fetch_arxiv_papers(
+    limit: int = 5,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[ResearchItem]:
     params = {
         "search_query": "cat:cs.AI OR cat:cs.LG OR cat:cs.CL",
         "sortBy": "submittedDate",
         "sortOrder": "descending",
         "max_results": limit,
     }
-    try:
+
+    def _request_feed() -> bytes:
         response = requests.get(
             ARXIV_API_URL,
             params=params,
@@ -26,7 +33,11 @@ def fetch_arxiv_papers(limit: int = 5) -> list[ResearchItem]:
             timeout=15,
         )
         response.raise_for_status()
-        root = ET.fromstring(response.content)
+        return response.content
+
+    try:
+        content = retry_call(_request_feed, sleep_fn=sleep_fn)
+        root = ET.fromstring(content)
     except (requests.RequestException, ET.ParseError) as e:
         logger.error("Error fetching arXiv papers: %s", e)
         raise FetchError(f"Error fetching arXiv papers: {e}") from e

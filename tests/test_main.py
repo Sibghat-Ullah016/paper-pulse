@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src import main as main_module
@@ -12,7 +13,7 @@ def _paper(item_id: str, source: str, title: str = "LLM Agent Reasoning") -> Res
         title=title,
         abstract="LLM reasoning and agent systems.",
         url=f"https://example.org/{item_id}",
-        published_at="2026-12-20",
+        published_at=datetime.now(timezone.utc).date().isoformat(),
     )
 
 

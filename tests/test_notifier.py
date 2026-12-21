@@ -73,7 +73,7 @@ def test_send_rejects_non_https_api_base(monkeypatch, caplog) -> None:
     monkeypatch.setattr(notifier.requests, "post", fake_post)
 
     with caplog.at_level(logging.ERROR):
-        assert notifier.send_telegram_message("Digest text") is False
+        assert notifier.send_telegram_message("Digest text", sleep_fn=lambda _: None) is False
     assert called is False
 
 
@@ -155,7 +155,7 @@ def test_send_redacts_token_on_http_error(monkeypatch, caplog) -> None:
     monkeypatch.setattr(notifier.requests, "post", lambda *a, **kw: FakeResponse())
 
     with caplog.at_level(logging.ERROR):
-        assert notifier.send_telegram_message("Digest text") is False
+        assert notifier.send_telegram_message("Digest text", sleep_fn=lambda _: None) is False
 
     assert secret_token not in caplog.text
     assert "403" in caplog.text
@@ -176,7 +176,7 @@ def test_send_redacts_token_on_request_exception(monkeypatch, caplog) -> None:
     monkeypatch.setattr(notifier.requests, "post", broken_post)
 
     with caplog.at_level(logging.ERROR):
-        assert notifier.send_telegram_message("Digest text") is False
+        assert notifier.send_telegram_message("Digest text", sleep_fn=lambda _: None) is False
 
     assert secret_token not in caplog.text
 

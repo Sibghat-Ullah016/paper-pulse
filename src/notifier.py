@@ -1,9 +1,14 @@
+from collections.abc import Callable
 import logging
 import os
+import time
 import requests
+
+from src.retry import retry_call
 
 DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org"
 MAX_MESSAGE_LENGTH = 4000
+MAX_RETRY_AFTER_SECONDS = 30.0
 logger = logging.getLogger(__name__)
 
 
@@ -11,6 +16,27 @@ def _redact_secret(text: str, secret: str) -> str:
     if not secret:
         return text
     return text.replace(secret, "[REDACTED]")
+
+
+def _telegram_retry_delay(
+    exc: BaseException,
+    attempt: int,
+    base_delay: float,
+) -> float:
+    default_delay = base_delay * (2 ** (attempt - 1))
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        if exc.response.status_code == 429:
+            try:
+                body = exc.response.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict):
+                params = body.get("parameters")
+                if isinstance(params, dict):
+                    retry_after = params.get("retry_after")
+                    if isinstance(retry_after, (int, float)) and retry_after >= 0:
+                        return min(float(retry_after), MAX_RETRY_AFTER_SECONDS)
+    return default_delay
 
 
 def _split_long_segment(segment: str, max_len: int) -> list[str]:
@@ -86,7 +112,10 @@ def _split_message(
     return chunks
 
 
-def send_telegram_message(text: str) -> bool:
+def send_telegram_message(
+    text: str,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> bool:
     if not text or not text.strip():
         logger.warning("Empty message, skipping Telegram delivery.")
         return False
@@ -118,7 +147,8 @@ def send_telegram_message(text: str) -> bool:
             "text": chunk,
             "link_preview_options": {"is_disabled": True},
         }
-        try:
+
+        def _post_chunk():
             response = requests.post(
                 url,
                 json=payload,
@@ -126,7 +156,25 @@ def send_telegram_message(text: str) -> bool:
                 timeout=15,
             )
             response.raise_for_status()
-            data = response.json()
+            return response.json()
+
+        def _log_retry(exc: BaseException, attempt: int, delay: float) -> None:
+            logger.warning(
+                "Transient Telegram error on chunk %d (attempt %d, %s): %s; retrying in %.2fs",
+                idx,
+                attempt,
+                type(exc).__name__,
+                _redact_secret(str(exc), token),
+                delay,
+            )
+
+        try:
+            data = retry_call(
+                _post_chunk,
+                get_delay=_telegram_retry_delay,
+                sleep_fn=sleep_fn,
+                on_retry=_log_retry,
+            )
             if not isinstance(data, dict) or not data.get("ok"):
                 logger.error(
                     "Telegram API rejected chunk %d: %s",

@@ -1,22 +1,31 @@
+from collections.abc import Callable
 import logging
+import time
 import requests
 
 from src.fetchers import USER_AGENT, FetchError
 from src.models import ResearchItem, canonical_paper_id
+from src.retry import retry_call
 
 HF_API_URL = "https://huggingface.co/api/daily_papers"
 logger = logging.getLogger(__name__)
 
 
-def fetch_hf_papers(limit: int = 5) -> list[ResearchItem]:
-    try:
+def fetch_hf_papers(
+    limit: int = 5,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[ResearchItem]:
+    def _request_json():
         response = requests.get(
             HF_API_URL,
             headers={"User-Agent": USER_AGENT},
             timeout=15,
         )
         response.raise_for_status()
-        data = response.json()
+        return response.json()
+
+    try:
+        data = retry_call(_request_json, sleep_fn=sleep_fn)
     except (requests.RequestException, ValueError) as e:
         logger.error("Error fetching Hugging Face papers: %s", e)
         raise FetchError(f"Error fetching Hugging Face papers: {e}") from e

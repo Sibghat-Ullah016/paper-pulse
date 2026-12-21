@@ -86,6 +86,156 @@ def test_summarize_empty_env_model_falls_back_to_default_and_passes_hardened_con
     assert "</paper>" in captured["contents"]
     assert captured["config"].system_instruction is not None
     assert "untrusted data" in captured["config"].system_instruction.lower()
+    assert "- Key Term:" in captured["config"].system_instruction
+
+
+def test_summarize_primary_recovers_after_transient_error(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_MODEL", "primary-model")
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+
+    attempts: list[str] = []
+    sleeps: list[float] = []
+
+    class FakeResponse:
+        text = "Recovered summary"
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            attempts.append(model)
+            if len(attempts) == 1:
+                raise TimeoutError("503 UNAVAILABLE")
+            return FakeResponse()
+
+    class FakeClient:
+        def __init__(self, api_key: str, http_options=None) -> None:
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            return None
+
+    monkeypatch.setattr(summarizer.genai, "Client", FakeClient)
+
+    result = summarizer.summarize_papers([_sample_paper()], sleep_fn=sleeps.append)
+    assert result == "Recovered summary"
+    assert attempts == ["primary-model", "primary-model"]
+    assert sleeps == [1.0]
+
+
+def test_summarize_falls_over_to_fallback_model_after_primary_exhausted(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_MODEL", "primary-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "secondary-model")
+
+    attempts: list[str] = []
+    sleeps: list[float] = []
+
+    class FakeResponse:
+        text = "Secondary model summary"
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            attempts.append(model)
+            if model == "primary-model":
+                raise RuntimeError("503 UNAVAILABLE")
+            return FakeResponse()
+
+    class FakeClient:
+        def __init__(self, api_key: str, http_options=None) -> None:
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            return None
+
+    monkeypatch.setattr(summarizer.genai, "Client", FakeClient)
+
+    result = summarizer.summarize_papers([_sample_paper()], sleep_fn=sleeps.append)
+    assert result == "Secondary model summary"
+    assert attempts == [
+        "primary-model",
+        "primary-model",
+        "primary-model",
+        "secondary-model",
+    ]
+    assert sleeps == [1.0, 2.0]
+
+
+def test_summarize_both_primary_and_fallback_fail_returns_fallback_digest(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_MODEL", "primary-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "secondary-model")
+
+    attempts: list[str] = []
+    sleeps: list[float] = []
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            attempts.append(model)
+            raise RuntimeError("503 UNAVAILABLE")
+
+    class FakeClient:
+        def __init__(self, api_key: str, http_options=None) -> None:
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            return None
+
+    monkeypatch.setattr(summarizer.genai, "Client", FakeClient)
+
+    result = summarizer.summarize_papers([_sample_paper()], sleep_fn=sleeps.append)
+    assert "Fallback Mode" in result
+    assert attempts == [
+        "primary-model",
+        "primary-model",
+        "primary-model",
+        "secondary-model",
+        "secondary-model",
+        "secondary-model",
+    ]
+
+
+def test_summarize_blank_fallback_model_skips_secondary_call(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("GEMINI_MODEL", "primary-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "   ")
+
+    attempts: list[str] = []
+    sleeps: list[float] = []
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            attempts.append(model)
+            raise RuntimeError("400 Bad Request")
+
+    class FakeClient:
+        def __init__(self, api_key: str, http_options=None) -> None:
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            return None
+
+    monkeypatch.setattr(summarizer.genai, "Client", FakeClient)
+
+    result = summarizer.summarize_papers([_sample_paper()], sleep_fn=sleeps.append)
+    assert "Fallback Mode" in result
+    assert attempts == ["primary-model"]
+    assert sleeps == []
 
 
 def test_summarize_explicit_model_overrides_env(monkeypatch) -> None:
