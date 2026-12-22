@@ -11,14 +11,14 @@ flowchart LR
     HF["Hugging Face Daily Papers API"] --> Fetch["Fetchers (Retry + Backoff)"]
     AX["arXiv Atom API (cs.AI / cs.LG / cs.CL)"] --> Fetch
     Fetch --> Dedup["Canonical ID Dedup (arxiv:&lt;base_id&gt;)"]
-    DB[("SQLite (data/pulse.db)")] -. "seen_items" .-> Dedup
+    DB[("SQLite (data/pulse.db) / JSON state")] -. "seen_items" .-> Dedup
     Dedup --> Rank["Concept-Grouped Regex Ranker + 30d Recency"]
     Rank --> Sum["Gemini Summarizer (XML-Fenced + Fallback Model)"]
     Sum --> Notify["Telegram Notifier (HTTPS + Token Redaction)"]
     Notify -. "Optional" .-> Relay["Cloudflare Worker Relay (X-Relay-Secret)"]
     Relay -.-> TG["Telegram Bot API"]
     Notify --> TG
-    TG -- "On delivery success" --> DB
+    Notify -- "On delivery success" --> DB
 ```
 
 ## Key Engineering Design Decisions
@@ -61,6 +61,7 @@ Fill in `.env` with your credentials.
 | `TELEGRAM_CHAT_ID` | Yes | — | Destination Telegram chat or channel ID. |
 | `TELEGRAM_API_BASE` | No | `https://api.telegram.org` | Optional `https://` Cloudflare Worker relay base URL. |
 | `TELEGRAM_RELAY_SECRET` | No | *(empty)* | Shared secret sent in `X-Relay-Secret` when `TELEGRAM_API_BASE` is a custom relay. |
+| `PAPER_PULSE_STATE_FILE` | No | *(empty)* | Optional JSON state file path fallback when `--state-file` is not passed on the CLI. |
 
 ## Running Locally
 
@@ -69,8 +70,46 @@ python -m src.main
 ```
 
 Logs rotate automatically to `logs/paper_pulse.log` (UTF-8) and mirror to stdout. Process exit codes:
-- `0`: Delivered successfully, or no new qualifying papers today.
-- `1`: Both paper sources failed to fetch, or Telegram delivery failed.
+- `0`: Delivered successfully, dry run completed, or no new qualifying papers today.
+- `1`: Both paper sources failed to fetch, state file was corrupt, or Telegram delivery failed.
+
+### CLI Options
+
+Running `python -m src.main` with no flags preserves default local behavior (SQLite in `data/pulse.db`, topic `all`, top 4 papers, `min_score=2.0`, `max_age_days=30`):
+
+| Flag | Default | Description |
+|---|---|---|
+| `--dry-run` | `false` | Fetch, rank, and summarize, print the digest to stdout, and skip Telegram delivery and state updates. |
+| `--topic` | `all` | Preset controlling arXiv categories and ranking concepts: `all`, `agents`, `rag`, `inference`, `reasoning`, `multimodal`. |
+| `--top-k` | `4` | Maximum number of papers in the digest (`>= 1`). |
+| `--min-score` | `2.0` | Minimum relevance score required (`>= 0`). |
+| `--max-age-days` | `30` | Maximum paper age in days (`>= 1`). |
+| `--state-file` | *(SQLite)* | Path to a JSON state file (overrides SQLite; also reads `PAPER_PULSE_STATE_FILE`). |
+
+Examples:
+
+```powershell
+# Preview today's digest locally without messaging Telegram or updating SQLite
+python -m src.main --dry-run
+
+# Focus on multimodal / VLM papers (includes arXiv cs.CV) with a 14-day window
+python -m src.main --topic multimodal --top-k 3 --max-age-days 14 --dry-run
+
+# Run with the lightweight JSON state store instead of SQLite
+python -m src.main --state-file .state/seen_ids.json
+```
+
+## Cloud Scheduling (GitHub Actions)
+
+`.github/workflows/daily-digest.yml` runs the pipeline daily at `04:17 UTC` (`09:17 PKT`) and supports manual runs via `workflow_dispatch`.
+
+- **Repository Secrets**:
+  - **Required**: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+  - **Optional**: `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL`.
+  - **Cloudflare Relay Secrets (`TELEGRAM_API_BASE`, `TELEGRAM_RELAY_SECRET`)**: Usually **omitted** on GitHub-hosted Ubuntu runners, which can call `https://api.telegram.org` directly without regional ISP blocks. Keep them only for restricted local networks.
+- **State Persistence (`state` orphan branch)**: Instead of committing binary SQLite files to `main` or relying on evictable caches, the workflow checks out a dedicated orphan `state` branch into `.state/`, passes `--state-file .state/seen_ids.json`, and commits/pushes updated canonical IDs back to `state` only when delivery succeeds and the file changed. The first non-dry-run execution creates the `state` branch automatically.
+- **Manual Testing**: Open **Actions → Daily Digest → Run workflow**, set `dry_run: true` and pick a `topic` (e.g., `all`) to verify fetch/ranking/summarization safely before enabling live pushes.
+- **Operational Caveat**: GitHub Actions `schedule` triggers typically experience 5–45 minutes of start jitter and are automatically paused by GitHub after 60 days without repository activity.
 
 ## Running Tests
 

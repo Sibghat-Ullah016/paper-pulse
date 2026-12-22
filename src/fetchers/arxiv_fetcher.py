@@ -11,15 +11,23 @@ from src.retry import retry_call
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
+DEFAULT_ARXIV_CATEGORIES: tuple[str, ...] = ("cs.AI", "cs.LG", "cs.CL")
 logger = logging.getLogger(__name__)
 
 
 def fetch_arxiv_papers(
     limit: int = 5,
+    categories: tuple[str, ...] | list[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> list[ResearchItem]:
+    cats = tuple(categories) if categories else DEFAULT_ARXIV_CATEGORIES
+    cleaned_cats = [cat.strip() for cat in cats if cat.strip()]
+    if not cleaned_cats:
+        cleaned_cats = list(DEFAULT_ARXIV_CATEGORIES)
+    search_query = " OR ".join(f"cat:{cat}" for cat in cleaned_cats)
+
     params = {
-        "search_query": "cat:cs.AI OR cat:cs.LG OR cat:cs.CL",
+        "search_query": search_query,
         "sortBy": "submittedDate",
         "sortOrder": "descending",
         "max_results": limit,

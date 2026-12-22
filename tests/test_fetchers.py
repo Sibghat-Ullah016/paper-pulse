@@ -158,3 +158,26 @@ def test_arxiv_fetcher_malformed_xml_raises_fetch_error(monkeypatch) -> None:
 
     with pytest.raises(FetchError):
         fetch_arxiv_papers(limit=5)
+
+
+def test_arxiv_fetcher_custom_categories_builds_query(monkeypatch) -> None:
+    captured: dict = {}
+
+    class FakeResponse:
+        content = ARXIV_SAMPLE_XML
+
+        def raise_for_status(self) -> None:
+            return None
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        captured["params"] = params
+        return FakeResponse()
+
+    monkeypatch.setattr("src.fetchers.arxiv_fetcher.requests.get", fake_get)
+
+    items = fetch_arxiv_papers(limit=5, categories=["cs.CV"])
+    assert len(items) == 1
+    assert captured["params"]["search_query"] == "cat:cs.CV"
+
+    fetch_arxiv_papers(limit=5, categories=("cs.CV", "cs.CL"))
+    assert captured["params"]["search_query"] == "cat:cs.CV OR cat:cs.CL"
